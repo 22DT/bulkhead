@@ -10,6 +10,7 @@ import org.springframework.boot.web.embedded.tomcat.TomcatServletWebServerFactor
 import org.springframework.boot.web.server.WebServerFactoryCustomizer;
 import org.springframework.stereotype.Component;
 
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -23,7 +24,20 @@ public class TomcatThreadPoolConfig implements WebServerFactoryCustomizer<Tomcat
             connector.setPort(8080);
             ProtocolHandler handler = connector.getProtocolHandler();
             if (handler instanceof AbstractHttp11Protocol<?> protocol) {
-                protocol.setExecutor(createExecutor("http-main-"));
+                TaskQueue taskQueue = new TaskQueue();
+                TaskThreadFactory threadFactory =
+                        new TaskThreadFactory("http-main-", true, Thread.NORM_PRIORITY);
+
+                ThreadPoolExecutor mainExecutor = new ThreadPoolExecutor(
+                        5,  // core threads
+                        5,  // max threads
+                        60L, TimeUnit.SECONDS,
+                        taskQueue,
+                        threadFactory,
+                        new ThreadPoolExecutor.CallerRunsPolicy() // 기본: 대기/현재 스레드 실행
+                );
+
+                protocol.setExecutor(mainExecutor);
                 protocol.setMaxThreads(5);
                 protocol.setMinSpareThreads(5);
             }
@@ -35,7 +49,20 @@ public class TomcatThreadPoolConfig implements WebServerFactoryCustomizer<Tomcat
 
         ProtocolHandler paymentHandler = paymentConnector.getProtocolHandler();
         if (paymentHandler instanceof AbstractHttp11Protocol<?> protocol) {
-            protocol.setExecutor(createExecutor("http-payment-"));
+            TaskQueue taskQueue = new TaskQueue();
+            TaskThreadFactory threadFactory =
+                    new TaskThreadFactory("http-payment-", true, Thread.NORM_PRIORITY);
+
+            ThreadPoolExecutor paymentExecutor = new ThreadPoolExecutor(
+                    3,  // core threads
+                    3,  // max threads
+                    60L, TimeUnit.SECONDS,
+                    new ArrayBlockingQueue<>(5), // 큐 없음
+                    threadFactory,
+                    new ThreadPoolExecutor.AbortPolicy() // 즉시 거부
+            );
+
+            protocol.setExecutor(paymentExecutor);
             protocol.setMaxThreads(3);
             protocol.setMinSpareThreads(3);
         }
@@ -43,16 +70,4 @@ public class TomcatThreadPoolConfig implements WebServerFactoryCustomizer<Tomcat
         factory.addAdditionalTomcatConnectors(paymentConnector);
     }
 
-    private ThreadPoolExecutor createExecutor(String namePrefix) {
-        int maxThreads = 5;
-        TaskQueue taskQueue = new TaskQueue();
-        TaskThreadFactory threadFactory = new TaskThreadFactory(namePrefix, true, Thread.NORM_PRIORITY);
-        return new ThreadPoolExecutor(
-                5, // core
-                maxThreads,
-                60, TimeUnit.SECONDS,
-                taskQueue,
-                threadFactory
-        );
-    }
 }
